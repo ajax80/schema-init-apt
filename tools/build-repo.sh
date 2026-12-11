@@ -21,16 +21,32 @@ SITE=$(cd "$SITE" && pwd)
 
 # 0 on 200, 1 on 404, else die; a nonzero curl exit (e.g. 18, truncated body
 # that still reported 200) dies too. The query string dodges the Pages CDN
-# cache right after a deploy.
+# cache right after a deploy. Pages answers 5xx for a moment now and then
+# (run 215 died on one 503), so 5xx, 429 and curl errors are retried with
+# backoff first; any other status answers at once.
+FETCH_TRIES=${FETCH_TRIES:-4}
+FETCH_SLEEP=${FETCH_SLEEP:-3}
+FETCH_MAX_TIME=${FETCH_MAX_TIME:-120}   # a stalled edge must become curl exit 28, or it never retries
 fetch() {
-    local code rc=0
-    code=$(curl -sS -o "$2" -w '%{http_code}' "$1?t=$(date +%s%N)") || rc=$?
-    [ "$rc" = 0 ] || { echo "GET $1: curl exit $rc" >&2; exit 1; }
-    case $code in
-    200) return 0 ;;
-    404) return 1 ;;
-    *) echo "GET $1: HTTP $code" >&2; exit 1 ;;
-    esac
+    local code rc why try=1
+    while :; do
+        rc=0
+        code=$(curl -sS --connect-timeout 10 --max-time "$FETCH_MAX_TIME" -o "$2" -w '%{http_code}' "$1?t=$(date +%s%N)") || rc=$?
+        if [ "$rc" = 0 ]; then
+            case $code in
+            200) return 0 ;;
+            404) return 1 ;;
+            429|5??) why="HTTP $code" ;;
+            *) echo "GET $1: HTTP $code" >&2; exit 1 ;;
+            esac
+        else
+            why="curl exit $rc"
+        fi
+        [ "$try" -lt "$FETCH_TRIES" ] || { echo "GET $1: $why" >&2; exit 1; }
+        echo "GET $1: $why, retry $try/$((FETCH_TRIES - 1))" >&2
+        sleep $((FETCH_SLEEP * try))
+        try=$((try + 1))
+    done
 }
 
 # Only a site that does not exist yet may read as empty. Once the keyring is

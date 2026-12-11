@@ -18,12 +18,20 @@ ok() { echo "ok: $*"; }
 bad() { echo "FAIL: $*"; fails=1; }
 
 # Serves a directory; for X with X.truncate beside it, promises 100 more bytes
-# than it sends, so curl exits 18 after a 200.
+# than it sends, so curl exits 18 after a 200. For X with X.503 beside it
+# holding N, answers 503 N times (N=-1: always), then serves X.
 cat > "$T/srv.py" <<'PY'
 import http.server, os, sys
 class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         p = self.translate_path(self.path)
+        if os.path.exists(p + ".503"):
+            n = int(open(p + ".503").read())
+            if n != 0:
+                if n > 0:
+                    open(p + ".503", "w").write(str(n - 1))
+                self.send_error(503)
+                return
         if os.path.exists(p + ".truncate"):
             data = open(p, "rb").read()
             self.send_response(200)
@@ -39,7 +47,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", 8000), lambda *a: H(*a, directory=
 PY
 P=
 serve() { [ -z "$P" ] || kill "$P"; python3 "$T/srv.py" "$1" & P=$!; sleep 1; }
-build() { bash "$T/r/tools/build-repo.sh" "$1" "$2" "$3" http://127.0.0.1:8000 > "$T/out" 2>&1; }
+build() { FETCH_SLEEP=0 bash "$T/r/tools/build-repo.sh" "$1" "$2" "$3" http://127.0.0.1:8000 > "$T/out" 2>&1; }
 
 mk() {
     local d=$T/src/$1_$2
@@ -89,6 +97,17 @@ if DROP=1111111 build dev "$T/n3" "$T/s10" && ! grep -q git1111111 "$T/s10/dists
     ok "DROP removes one dev build"; else cat "$T/out"; bad "DROP"; fi
 # 8. a DROP hash matching nothing is fatal (typo guard)
 if DROP=fffffff build dev "$T/n3" "$T/s11"; then bad "unmatched DROP accepted"; elif grep -q 'matches no dev deb' "$T/out"; then ok "unmatched DROP is fatal"; else cat "$T/out"; bad "unmatched DROP: wrong failure"; fi
+
+# 9. a 503 that clears (Pages hiccup, run 215): retried, the build goes through
+rm -rf "$T/live"; cp -r "$T/s3" "$T/live"
+d=$(ls "$T"/live/pool/main/s/schema-init/*_arm64.deb | head -1); echo 2 > "$d.503"; serve "$T/live"
+if build dev "$T/n3" "$T/s12" && grep -q 'HTTP 503, retry 2/3' "$T/out" && [ -e "$T/s12/dists/dev/InRelease" ]; then
+    ok "transient 503 is retried"; else cat "$T/out"; bad "transient 503"; fi
+# 10. a 503 that never clears: fatal after the retries, nothing signed
+echo -1 > "$d.503"; serve "$T/live"
+if build dev "$T/n3" "$T/s13"; then bad "persistent 503 accepted"
+elif grep -q 'HTTP 503, retry 3/3' "$T/out" && tail -1 "$T/out" | grep -q 'HTTP 503$' && [ ! -e "$T/s13/dists/dev/InRelease" ]; then
+    ok "persistent 503 is fatal after retries"; else cat "$T/out"; bad "persistent 503: wrong failure"; fi
 
 kill "$P"
 [ "$fails" = 0 ] && echo "test-build-repo: all ok"

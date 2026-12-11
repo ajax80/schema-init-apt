@@ -26,11 +26,12 @@ SITE=$(cd "$SITE" && pwd)
 # backoff first; any other status answers at once.
 FETCH_TRIES=${FETCH_TRIES:-4}
 FETCH_SLEEP=${FETCH_SLEEP:-3}
+FETCH_MAX_TIME=${FETCH_MAX_TIME:-120}   # a stalled edge must become curl exit 28, or it never retries
 fetch() {
     local code rc why try=1
     while :; do
         rc=0
-        code=$(curl -sS -o "$2" -w '%{http_code}' "$1?t=$(date +%s%N)") || rc=$?
+        code=$(curl -sS --connect-timeout 10 --max-time "$FETCH_MAX_TIME" -o "$2" -w '%{http_code}' "$1?t=$(date +%s%N)") || rc=$?
         if [ "$rc" = 0 ]; then
             case $code in
             200) return 0 ;;

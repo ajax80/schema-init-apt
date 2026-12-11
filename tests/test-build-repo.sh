@@ -19,9 +19,10 @@ bad() { echo "FAIL: $*"; fails=1; }
 
 # Serves a directory; for X with X.truncate beside it, promises 100 more bytes
 # than it sends, so curl exits 18 after a 200. For X with X.503 beside it
-# holding N, answers 503 N times (N=-1: always), then serves X.
+# holding N, answers 503 N times (N=-1: always), then serves X. X.hang
+# holding N: stalls N times before answering, then serves X.
 cat > "$T/srv.py" <<'PY'
-import http.server, os, sys
+import http.server, os, sys, time
 class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         p = self.translate_path(self.path)
@@ -31,6 +32,12 @@ class H(http.server.SimpleHTTPRequestHandler):
                 if n > 0:
                     open(p + ".503", "w").write(str(n - 1))
                 self.send_error(503)
+                return
+        if os.path.exists(p + ".hang"):
+            n = int(open(p + ".hang").read())
+            if n > 0:
+                open(p + ".hang", "w").write(str(n - 1))
+                time.sleep(5)
                 return
         if os.path.exists(p + ".truncate"):
             data = open(p, "rb").read()
@@ -108,6 +115,11 @@ echo -1 > "$d.503"; serve "$T/live"
 if build dev "$T/n3" "$T/s13"; then bad "persistent 503 accepted"
 elif grep -q 'HTTP 503, retry 3/3' "$T/out" && tail -1 "$T/out" | grep -q 'HTTP 503$' && [ ! -e "$T/s13/dists/dev/InRelease" ]; then
     ok "persistent 503 is fatal after retries"; else cat "$T/out"; bad "persistent 503: wrong failure"; fi
+
+# 11. a stalled response: timed out and retried, not hung until the job limit
+rm -f "$d.503"; echo 1 > "$d.hang"; serve "$T/live"
+if FETCH_MAX_TIME=1 build dev "$T/n3" "$T/s14" && grep -q 'curl exit 28, retry 1/3' "$T/out" && [ -e "$T/s14/dists/dev/InRelease" ]; then
+    ok "stalled fetch times out and is retried"; else cat "$T/out"; bad "stalled fetch"; fi
 
 kill "$P"
 [ "$fails" = 0 ] && echo "test-build-repo: all ok"
